@@ -62,7 +62,6 @@ jobs:
           set -e
           python -m pip install --upgrade pip
           pip install playwright requests urllib3 certifi
-          # Install browser Chromium untuk Playwright dan dependensi system-nya
           playwright install chromium
           playwright install-deps
 
@@ -159,7 +158,6 @@ jobs:
           import glob
           from concurrent.futures import ThreadPoolExecutor
 
-          # Handle timeout dari bash biar bisa bersihin process
           def handle_sigterm(signum, frame):
               print("\n[+] Batas waktu 340 menit tercapai. Menghentikan semua bot...")
               global shutdown_flag
@@ -170,7 +168,6 @@ jobs:
           shutdown_flag = False
           base_path = './drive_sf'
           
-          # BACA DARI ENV GITHUB ACTIONS (mrgoda1, 2, 3, 4)
           target_folder_name = os.environ.get("TARGET_FOLDER", "mrgoda1")
           target_folders = [target_folder_name]
 
@@ -188,8 +185,9 @@ jobs:
 
               while not stop_event.is_set() and not shutdown_flag:
                   try:
+                      # PERBAIKAN: Cukup panggil "mrgoda.py" karena kita udah di dalam folder (cwd)
                       proses = subprocess.Popen(
-                          ["python3", "-u", path_file], cwd=path_folder,
+                          ["python3", "-u", "mrgoda.py"], cwd=path_folder, 
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, bufsize=1, universal_newlines=True
                       )
@@ -225,13 +223,11 @@ jobs:
 
               try:
                   while not shutdown_flag:
-                      # 1. SCAN FOLDER
                       daftar_file = []
                       for folder in target_folders:
                           pattern = os.path.join(base_path, folder, "*", "mrgoda.py")
                           daftar_file.extend(glob.glob(pattern))
 
-                      # 2. DETEKSI AKUN BARU
                       for f in daftar_file:
                           if shutdown_flag: break
                           
@@ -248,7 +244,6 @@ jobs:
                               safe_print(f"⏳ [SISTEM] Jeda 30 detik sebelum ngecek akun lain...")
                               time.sleep(30)
 
-                      # 3. DETEKSI FOLDER DIHAPUS
                       for nama_akun in list(active_bots.keys()):
                           if shutdown_flag: break
                           
@@ -268,7 +263,6 @@ jobs:
                                   
                               del active_bots[nama_akun]
 
-                      # 4. Jeda sebelum scan lagi
                       for _ in range(30):
                           if shutdown_flag: break
                           time.sleep(1)
