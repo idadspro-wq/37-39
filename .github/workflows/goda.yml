@@ -144,6 +144,8 @@ jobs:
       # RUN BOTS (SMART BOT MANAGER - TIMEOUT 340 MENIT)
       # ============================================================
       - name: Run MrGODA Bots (Timeout 5h 40m)
+        env:
+          TARGET_FOLDER: ${{ matrix.target }}
         run: |
           set +e
           
@@ -167,7 +169,12 @@ jobs:
 
           shutdown_flag = False
           base_path = './drive_sf'
-          target_folders = ["mrgoda1"] 
+          
+          # BACA DARI ENV GITHUB ACTIONS (mrgoda1, 2, 3, 4)
+          target_folder_name = os.environ.get("TARGET_FOLDER", "mrgoda1")
+          target_folders = [target_folder_name]
+
+          print(f"🎯 [SISTEM] Runner ini ditugaskan untuk folder: {target_folder_name}")
 
           print_lock = threading.Lock()
           def safe_print(*args, **kwargs):
@@ -213,7 +220,7 @@ jobs:
                       stop_event.wait(10)
 
           if __name__ == "__main__":
-              print("👀 SISTEM MONITOR GITHUB ACTIONS AKTIF!\n")
+              print(f"👀 SISTEM MONITOR GITHUB ACTIONS AKTIF UNTUK {target_folder_name}!\n")
               executor = ThreadPoolExecutor(max_workers=50) 
 
               try:
