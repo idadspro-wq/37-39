@@ -1,0 +1,300 @@
+name: "goda"
+
+on:
+  workflow_dispatch:
+  # Bisa lu tambahin schedule di sini kalau mau jalan otomatis tiap 6 jam
+  # schedule:
+  #   - cron: '0 */6 * * *'
+
+# ============================================================
+# ANTRIAN WORKFLOW
+# ============================================================
+concurrency:
+  group: mrgoda-workflow-queue
+  cancel-in-progress: false
+  queue: max
+
+# ============================================================
+# JOBS
+# ============================================================
+jobs:
+  run:
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - 'mrgoda1'
+          - 'mrgoda2'
+          - 'mrgoda3'
+          - 'mrgoda4'
+
+    steps:
+      # ============================================================
+      # CHECKOUT
+      # ============================================================
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # ============================================================
+      # PYTHON
+      # ============================================================
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      # ============================================================
+      # INSTALL SYSTEM PACKAGES (RCLONE)
+      # ============================================================
+      - name: Install Rclone System
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y wget curl rclone fuse3
+
+      # ============================================================
+      # PYTHON PACKAGES (PLAYWRIGHT)
+      # ============================================================
+      - name: Install Python Packages & Playwright
+        run: |
+          set -e
+          python -m pip install --upgrade pip
+          pip install playwright requests urllib3 certifi
+          # Install browser Chromium untuk Playwright dan dependensi system-nya
+          playwright install chromium
+          playwright install-deps
+
+      # ============================================================
+      # SETUP RCLONE GOOGLE DRIVE
+      # ============================================================
+      - name: Setup Rclone Google Drive
+        env:
+          RAW_GCP_KEY: ${{ secrets.GCP_SA_KEY }}
+          RAW_DRIVE_ID: ${{ secrets.DRIVE_FILE_ID }}
+        run: |
+          set -e
+          mkdir -p /home/runner/.config/rclone
+          printf '%s' "$RAW_GCP_KEY" | base64 -w 0 > /tmp/sa_b64.txt
+
+          python3 <<'PYTHON'
+          import base64, json, os, re, sys
+          with open("/tmp/sa_b64.txt", "r", encoding="utf-8") as f:
+              b64_str = f.read().strip()
+          raw_json_bytes = base64.b64decode(b64_str)
+          raw_json_str = raw_json_bytes.decode("utf-8")
+          try:
+              data = json.loads(raw_json_str)
+          except:
+              data = json.loads(raw_json_str.replace("\\\\n", "\\n"))
+          if "\\n" in data["private_key"]:
+              data["private_key"] = data["private_key"].replace("\\n", "\n")
+          sa_path = "/home/runner/.config/rclone/sa.json"
+          with open(sa_path, "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+
+          raw_id = os.environ.get("RAW_DRIVE_ID", "").strip()
+          if "/folders/" in raw_id:
+              clean_id = raw_id.split("/folders/", 1)[1].split("?", 1)[0].split("/", 1)[0]
+          elif "id=" in raw_id:
+              match = re.search(r"[?&]id=([^&]+)", raw_id)
+              clean_id = match.group(1) if match else raw_id
+          else:
+              clean_id = raw_id.split("?", 1)[0].rstrip("/")
+
+          rclone_conf = f"""[gdrive]
+          type = drive
+          scope = drive
+          service_account_file = {sa_path}
+          root_folder_id = {clean_id}
+          """
+          with open("/home/runner/.config/rclone/rclone.conf", "w", encoding="utf-8") as f:
+              f.write(rclone_conf)
+          print("[+] Rclone config OK")
+          PYTHON
+
+          chmod 600 /home/runner/.config/rclone/sa.json
+          chmod 600 /home/runner/.config/rclone/rclone.conf
+          rclone listremotes
+
+      # ============================================================
+      # MOUNT GOOGLE DRIVE (REAL-TIME)
+      # ============================================================
+      - name: Mount Folder SF
+        run: |
+          set -e
+          mkdir -p ./drive_sf
+          rclone mount gdrive: ./drive_sf \
+            --vfs-cache-mode full \
+            --vfs-write-back 5s \
+            --vfs-cache-max-size 2G \
+            --dir-cache-time 5m \
+            --poll-interval 10s \
+            --daemon
+          sleep 5
+          if mountpoint -q ./drive_sf; then
+            echo "[+] Google Drive berhasil di-mount dengan mode penulisan Real-Time"
+          else
+            echo "[!] ERROR: Google Drive gagal di-mount!"
+            exit 1
+          fi
+
+      # ============================================================
+      # RUN BOTS (SMART BOT MANAGER - TIMEOUT 340 MENIT)
+      # ============================================================
+      - name: Run MrGODA Bots (Timeout 5h 40m)
+        run: |
+          set +e
+          
+          timeout 340m python3 <<'PYTHON'
+          import os
+          import signal
+          import subprocess
+          import sys
+          import time
+          import threading
+          import glob
+          from concurrent.futures import ThreadPoolExecutor
+
+          # Handle timeout dari bash biar bisa bersihin process
+          def handle_sigterm(signum, frame):
+              print("\n[+] Batas waktu 340 menit tercapai. Menghentikan semua bot...")
+              global shutdown_flag
+              shutdown_flag = True
+              raise KeyboardInterrupt
+          signal.signal(signal.SIGTERM, handle_sigterm)
+
+          shutdown_flag = False
+          base_path = './drive_sf'
+          target_folders = ["mrgoda1"] 
+
+          print_lock = threading.Lock()
+          def safe_print(*args, **kwargs):
+              with print_lock: print(*args, **kwargs, flush=True)
+
+          active_bots = {} 
+
+          def bot_worker(path_file, stop_event):
+              path_folder = os.path.dirname(path_file)
+              nama_akun = os.path.basename(path_folder)
+
+              while not stop_event.is_set() and not shutdown_flag:
+                  try:
+                      proses = subprocess.Popen(
+                          ["python3", "-u", path_file], cwd=path_folder,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, bufsize=1, universal_newlines=True
+                      )
+                      active_bots[nama_akun]['process'] = proses
+
+                      for line in iter(proses.stdout.readline, ''):
+                          if stop_event.is_set() or shutdown_flag:
+                              proses.kill()
+                              break
+                          if not line: break
+                          safe_print(f"{line.rstrip()}")
+
+                      exit_code = proses.wait()
+
+                      if stop_event.is_set() or shutdown_flag:
+                          break
+
+                      if exit_code == 99:
+                          safe_print(f"\n⏳ [{nama_akun}] STANDBY: Proxy terputus. Cek koneksi ulang...")
+                          stop_event.wait(60)
+                          safe_print(f"🔄 [{nama_akun}] Mencoba bangun dari Standby...\n")
+                      else:
+                          safe_print(f"\n⚠️ [{nama_akun}] Bot berhenti (Exit: {exit_code}). Restart 5 detik...")
+                          stop_event.wait(5)
+
+                  except Exception as e:
+                      safe_print(f"❌ [{nama_akun}] Error: {e}")
+                      stop_event.wait(10)
+
+          if __name__ == "__main__":
+              print("👀 SISTEM MONITOR GITHUB ACTIONS AKTIF!\n")
+              executor = ThreadPoolExecutor(max_workers=50) 
+
+              try:
+                  while not shutdown_flag:
+                      # 1. SCAN FOLDER
+                      daftar_file = []
+                      for folder in target_folders:
+                          pattern = os.path.join(base_path, folder, "*", "mrgoda.py")
+                          daftar_file.extend(glob.glob(pattern))
+
+                      # 2. DETEKSI AKUN BARU
+                      for f in daftar_file:
+                          if shutdown_flag: break
+                          
+                          path_folder = os.path.dirname(f)
+                          nama_akun = os.path.basename(path_folder)
+                          
+                          if nama_akun not in active_bots:
+                              safe_print(f"🚀 [SISTEM] Menemukan akun BARU: {nama_akun}. Menyalakan...")
+                              stop_event = threading.Event()
+                              active_bots[nama_akun] = {'stop_event': stop_event, 'process': None}
+                              
+                              executor.submit(bot_worker, f, stop_event)
+                              
+                              safe_print(f"⏳ [SISTEM] Jeda 30 detik sebelum ngecek akun lain...")
+                              time.sleep(30)
+
+                      # 3. DETEKSI FOLDER DIHAPUS
+                      for nama_akun in list(active_bots.keys()):
+                          if shutdown_flag: break
+                          
+                          folder_exists = False
+                          for folder in target_folders:
+                              if os.path.exists(os.path.join(base_path, folder, nama_akun)):
+                                  folder_exists = True
+                                  break
+                          
+                          if not folder_exists:
+                              safe_print(f"\n🛑 [SISTEM] Folder '{nama_akun}' DIHAPUS! Mematikan bot...")
+                              active_bots[nama_akun]['stop_event'].set()
+                              
+                              proc = active_bots[nama_akun].get('process')
+                              if proc and proc.poll() is None:
+                                  proc.terminate()
+                                  
+                              del active_bots[nama_akun]
+
+                      # 4. Jeda sebelum scan lagi
+                      for _ in range(30):
+                          if shutdown_flag: break
+                          time.sleep(1)
+
+              except KeyboardInterrupt:
+                  print("\n[!] Monitor dihentikan manual / Timeout.")
+
+              print("\n[+] Membersihkan semua bot...")
+              for nama_akun, data in active_bots.items():
+                  data['stop_event'].set()
+                  proc = data.get('process')
+                  if proc and proc.poll() is None:
+                      proc.terminate()
+              print("[+] Selesai.")
+          PYTHON
+
+          EXIT_CODE=$?
+          echo "Python exit code: $EXIT_CODE"
+
+          if [ $EXIT_CODE -eq 124 ]; then
+            echo "[+] Batas waktu 5 jam 40 menit selesai dengan sukses."
+            exit 0
+          else
+            exit $EXIT_CODE
+          fi
+
+      # ============================================================
+      # UNMOUNT & FLUSH CACHE
+      # ============================================================
+      - name: Unmount And Flush Cache Cleanly
+        if: always()
+        run: |
+          echo "[+] Meng-unmount Google Drive agar Rclone mem-flush cache terakhir..."
+          fusermount -u ./drive_sf || umount ./drive_sf || true
+          sleep 5
+          echo "[+] Penyimpanan ke Google Drive SELESAI PERMANEN."
